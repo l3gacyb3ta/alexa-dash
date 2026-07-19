@@ -5,6 +5,9 @@ import { extractPalette } from '@/app/lib/palette';
 
 type Block = { id: number; image: { square: { url: string } } };
 
+const CHANNEL = 'gnd-game';
+const PER = 100;
+
 function applyPalette(url: string) {
   extractPalette(url).then(({ bg, c1, c2 }) => {
     const root = document.documentElement;
@@ -19,8 +22,13 @@ export default function ArenaImage() {
 
   const fetchRandom = useCallback(async () => {
     try {
+      const channel = await (
+        await fetch(`https://api.are.na/v2/channels/${CHANNEL}`)
+      ).json();
+      const totalPages = Math.max(1, Math.ceil((channel.length ?? PER) / PER));
+      const page = 1 + Math.floor(Math.random() * totalPages);
       const res = await fetch(
-        'https://api.are.na/v2/channels/gnd-game/contents?per=100'
+        `https://api.are.na/v2/channels/${CHANNEL}/contents?per=${PER}&page=${page}`
       );
       const data = await res.json();
       const images: Block[] = (data.contents ?? []).filter(
