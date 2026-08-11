@@ -101,6 +101,23 @@ is commented out), replace the dead `jcenter()` with `mavenCentral()`, and add a
 regardless of which flavor you assemble. Build with **JDK 11** — Gradle 6.5 will
 not run on anything newer.
 
+Sign it with `apksigner` from **build-tools 31 or later**, passing
+`--alignment-preserved`, and `zipalign -p 4` before signing rather than after
+(aligning afterwards invalidates the v2/v3 signatures):
+
+```bash
+zipalign -p -f 4 app-prod-release-unsigned.apk aligned.apk
+apksigner sign --alignment-preserved --ks your.jks --out signed.apk aligned.apk
+zipalign -c -v 4 signed.apk   # must print "Verification succesful"
+```
+
+The build-tools 30 `apksigner` rewrites the archive during v1 JAR signing and
+silently drops the alignment, with no flag to prevent it. That leaves
+`resources.arsc` off a 4-byte boundary, and since Android 11 the platform
+requires it to be both uncompressed *and* 4-byte aligned — an APK that isn't
+fails to install with a bare "There was a problem parsing the package", which
+reads like a corrupt download or an architecture mismatch and is neither.
+
 The patched APK is signed with a self-signed key, so it cannot upgrade a
 Play-store install; uninstall the original first.
 
