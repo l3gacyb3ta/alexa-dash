@@ -1,0 +1,174 @@
+/* The root layout is built for the wall panel: body is overflow-hidden and
+   full-height. Rather than fight that globally, this page takes the viewport as
+   a fixed pane and scrolls inside it. */
+.report {
+  position: fixed;
+  inset: 0;
+  overflow-y: auto;
+  background: var(--paper);
+  color: var(--ink);
+  font: 16px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+        'Helvetica Neue', Arial, sans-serif;
+
+  --paper: #ffffff;
+  --ink: #0a0a0a;
+  --muted: #666666;
+  --rule: #d4d4d4;
+  --rule-faint: #ececec;
+  /* One hue, and it names magnitude. Validated as an ordinal ramp against this
+     surface: monotone lightness, adjacent gaps >= 0.06 L, quietest step 2.11:1
+     against paper so it still reads as a value rather than as nothing. */
+  --leq-1: #86b6ef;
+  --leq-2: #5598e7;
+  --leq-3: #2a78d6;
+  --leq-4: #1c5cab;
+  --leq-5: #104281;
+}
+
+@media (prefers-color-scheme: dark) {
+  .report {
+    --paper: #0f0f0f;
+    --ink: #ffffff;
+    --muted: #a3a3a3;
+    --rule: #333333;
+    --rule-faint: #242424;
+    /* Re-stepped for the dark surface, not flipped: darkest step 2.37:1. */
+    --leq-1: #184f95;
+    --leq-2: #256abf;
+    --leq-3: #3987e5;
+    --leq-4: #6da7ec;
+    --leq-5: #9ec5f4;
+  }
+}
+
+.sheet {
+  max-width: 1100px;
+  min-width: 860px;
+  margin: 0 auto;
+  padding: 32px 24px 64px;
+}
+
+.title { font-size: 28px; line-height: 1.2; font-weight: 700; margin: 0 0 0.1em; }
+.heading { font-size: 19px; line-height: 1.2; font-weight: 700; margin: 0 0 0.1em; }
+.standfirst { max-width: 62ch; margin: 0 0 28px; color: var(--muted); }
+.note { color: var(--muted); font-size: 14px; max-width: 62ch; margin: 8px 0 0; }
+.section { margin: 0 0 40px; }
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* --- range picker: plain links, so the page works without JavaScript ------ */
+.rangePicker {
+  display: flex;
+  width: max-content;
+  border: 1px solid var(--rule);
+  margin: 0 0 24px;
+}
+.rangeChoice {
+  font-size: 14px;
+  padding: 4px 14px;
+  color: var(--muted);
+  text-decoration: none;
+  border-right: 1px solid var(--rule);
+}
+.rangeChoice:last-child { border-right: 0; }
+.rangeChoice:hover { text-decoration: underline; }
+.rangeChosen {
+  background: var(--ink);
+  color: var(--paper);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+/* --- tables -------------------------------------------------------------- */
+.figures, .readings { border-collapse: collapse; font-size: 14px; }
+/* Captions centre by default, which reads as a stray indent above a two-column
+   figure list. */
+.figures caption, .readings caption { text-align: left; padding-bottom: 6px; }
+.figures { margin-bottom: 36px; }
+.readings { width: 100%; }
+.figures th, .figures td, .readings th, .readings td {
+  padding: 2px 10px 2px 0;
+  text-align: left;
+  vertical-align: baseline;
+}
+.figures th, .readings th { font-weight: 700; }
+.readings thead th {
+  border-bottom: 1px solid var(--rule);
+  position: sticky;
+  top: 0;
+  background: var(--paper);
+}
+.figures td { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.readings td { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+/* Every bucket stays in the document — 30 days is 180 rows, which would be most
+   of the page. Scrolls rather than truncating, so nothing is silently dropped. */
+.readingsPane {
+  max-height: 420px;
+  overflow-y: auto;
+  border: 1px solid var(--rule);
+  margin-top: 8px;
+  padding: 0 10px;
+}
+
+/* --- trend --------------------------------------------------------------- */
+.plotFrame { border: 1px solid var(--rule); margin-top: 12px; }
+.plot { display: block; width: 100%; height: auto; }
+.tickLabel {
+  font-size: 14px;
+  fill: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.gridline { stroke: var(--rule-faint); stroke-width: 1; }
+.trendLine { fill: none; stroke: var(--ink); stroke-width: 2; stroke-linejoin: round; }
+.probeTarget { fill: transparent; }
+.probeTarget:hover { fill: var(--rule-faint); }
+
+/* --- hour of day by weekday --------------------------------------------- */
+.profile {
+  display: grid;
+  grid-template-columns: 40px repeat(24, 1fr);
+  gap: 2px;
+  margin-top: 12px;
+}
+.hourHeading, .dayHeading {
+  font-size: 14px;
+  color: var(--muted);
+  text-align: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.dayHeading { text-align: left; line-height: 22px; }
+.hourCell { height: 22px; }
+/* An hour with no readings must not look like a quiet hour — that is the one
+   misreading here that would go unnoticed. Texture, not a paler blue. */
+.hourCellEmpty {
+  background: repeating-linear-gradient(45deg,
+    var(--rule-faint) 0 3px, var(--paper) 3px 6px);
+  outline: 1px solid var(--rule-faint);
+  outline-offset: -1px;
+}
+
+.rampKey {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 14px;
+  font-size: 14px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.rampStep { width: 34px; height: 12px; display: inline-block; }
+.rampBound { padding: 0 6px 0 2px; }
+.rampGap { margin-left: 18px; }
+
+.edition {
+  margin-top: 48px;
+  padding-top: 8px;
+  border-top: 1px solid var(--rule);
+  color: var(--muted);
+  font-size: 14px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.failure { border: 1px solid var(--ink); padding: 12px 14px; max-width: 62ch; }
