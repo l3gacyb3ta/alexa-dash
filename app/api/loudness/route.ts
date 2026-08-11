@@ -74,8 +74,13 @@ export async function POST(request: NextRequest) {
 
   try {
     const written = await insertSamples(device, parsed);
-    // `dropped` surfaces silent validation failures instead of hiding them.
-    return Response.json({ written, dropped: samples.length - written });
+    // Split the two ways a sample can fail to land: `rejected` is malformed
+    // input worth investigating, `duplicates` is a retry working as designed.
+    return Response.json({
+      written,
+      duplicates: parsed.length - written,
+      rejected: samples.length - parsed.length,
+    });
   } catch (e) {
     console.error('loudness insert failed', e);
     return Response.json({ error: 'insert failed' }, { status: 500 });

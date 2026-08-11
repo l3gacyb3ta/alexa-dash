@@ -151,6 +151,10 @@ export default function LoudnessMeter({ invert = false }: { invert?: boolean }) 
 
       const buf = new Float32Array(analyser.fftSize);
       pollTimer = setInterval(() => {
+        // A suspended context hands back a buffer of zeros. Counting those
+        // frames would look identical to a genuinely silent room and log a
+        // fabricated -100 dBFS window, so skip until capture is actually live.
+        if (audioCtx?.state !== 'running') return;
         analyser.getFloatTimeDomainData(buf);
         for (let i = 0; i < buf.length; i++) {
           const v = buf[i];
@@ -172,7 +176,11 @@ export default function LoudnessMeter({ invert = false }: { invert?: boolean }) 
       if (pending.length === 0) return;
       const body = JSON.stringify({ device: DEVICE, samples: pending });
       const url = TOKEN ? `/api/loudness?token=${encodeURIComponent(TOKEN)}` : '/api/loudness';
-      navigator.sendBeacon?.(url, new Blob([body], { type: 'application/json' }));
+      // Clear on a queued beacon, otherwise the cleanup flush below posts the
+      // same windows a second time and every reload duplicates a minute of data.
+      if (navigator.sendBeacon?.(url, new Blob([body], { type: 'application/json' }))) {
+        pending.length = 0;
+      }
     };
     window.addEventListener('pagehide', onHide);
 
@@ -218,7 +226,7 @@ export default function LoudnessMeter({ invert = false }: { invert?: boolean }) 
         style={{ color: invert ? 'var(--p-bg)' : 'var(--p-c1)', opacity: invert ? 0.7 : 1 }}
         className="font-mono text-xs tabular-nums"
       >
-        {latest.leqDbfs <= DBFS_FLOOR ? '—' : latest.leqDbfs.toFixed(1)} dB
+        {latest.leqDbfs <= DBFS_FLOOR ? '—' : latest.leqDbfs.toFixed(1)} dBFS
       </span>
     </div>
   );
