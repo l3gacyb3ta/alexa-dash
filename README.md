@@ -160,6 +160,31 @@ Automatic gain control, noise suppression, and echo cancellation are all
 explicitly disabled on the capture stream. They are tuned for voice calls and
 would renormalise exactly the level being measured.
 
+### Looking at the data
+
+`/loudness.html` is a static page — no build step, no dependencies, no CDN. It
+lives in `public/`, which is what makes it work: served from the same origin as
+the app, it can `fetch` its own API with no CORS involved. Opening the file
+directly from disk will *not* work, because `file://` can't reach the endpoint.
+
+It reads `GET /api/loudness/summary?window=6h|24h|7d|30d&tz=<IANA zone>`, which
+does the aggregation in SQL and returns a few hundred points rather than tens of
+thousands of rows. Two views: level over time, and hour-of-day by weekday, which
+is the one that shows whether the office has a shape to its day.
+
+Two things about that page worth knowing before changing it:
+
+- **The Leq maths is in SQL, in `app/lib/db.ts`.** The query text is exported
+  (`SERIES_SQL`, `PROFILE_SQL`, `COVERAGE_SQL`) so it can be run against a plain
+  Postgres in a test — the `@neondatabase/serverless` driver speaks Neon's HTTP
+  protocol and cannot connect to a local database. Every aggregate converts to
+  power, averages, and converts back once; `avg(leq_dbfs)` is always wrong.
+- **Missing readings are hatched, not pale.** The sequential ramp's quietest step
+  deliberately still clears 2:1 against the surface so that "quiet" cannot be
+  mistaken for "never measured" — an hour the panel was off is a diagonal
+  texture. The ramp direction inverts between light and dark so that distance
+  from the surface always means louder; the legend states the direction.
+
 ### Storage
 
 One row per 10 seconds is ~3.15M rows and roughly **285 MB per year**, which

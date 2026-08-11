@@ -1,0 +1,475 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Office loudness</title>
+<meta name="viewport" content="width=1100">
+<style>
+  :root {
+    --paper: #ffffff;
+    --ink: #0a0a0a;
+    --muted: #666666;
+    --rule: #d4d4d4;
+    --rule-faint: #ececec;
+    /* Sequential ramp, one hue, magnitude only. Validated as an ordinal ramp
+       against this surface: monotone lightness, all adjacent gaps >= 0.06 L,
+       light end 2.11:1 vs paper so the quietest bin still reads as a value. */
+    --leq-1: #86b6ef;
+    --leq-2: #5598e7;
+    --leq-3: #2a78d6;
+    --leq-4: #1c5cab;
+    --leq-5: #104281;
+    --size-base: 16px;
+    --size-small: 14px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #0f0f0f;
+      --ink: #ffffff;
+      --muted: #a3a3a3;
+      --rule: #333333;
+      --rule-faint: #242424;
+      /* Re-stepped for the dark surface, not flipped: dark end 2.37:1 vs paper. */
+      --leq-1: #184f95;
+      --leq-2: #256abf;
+      --leq-3: #3987e5;
+      --leq-4: #6da7ec;
+      --leq-5: #9ec5f4;
+    }
+  }
+
+  html { background: var(--paper); }
+  body {
+    margin: 0 auto;
+    padding: 32px 24px 64px;
+    max-width: 1100px;
+    min-width: 900px;
+    background: var(--paper);
+    color: var(--ink);
+    font: var(--size-base)/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          "Helvetica Neue", Arial, sans-serif;
+  }
+  h1, h2 { line-height: 1.2; margin: 0 0 0.1em; font-weight: 700; }
+  h1 { font-size: 28px; }
+  h2 { font-size: 19px; }
+  a { color: var(--ink); text-decoration: underline; }
+  .standfirst { max-width: 62ch; margin: 0 0 28px; color: var(--muted); }
+
+  /* --- window picker ------------------------------------------------------ */
+  .window-picker { display: flex; gap: 0; margin: 0 0 24px; border: 1px solid var(--rule); width: max-content; }
+  .window-picker button {
+    font: var(--size-small)/1.5 inherit;
+    background: var(--paper); color: var(--muted);
+    border: 0; border-right: 1px solid var(--rule);
+    padding: 4px 14px; cursor: pointer; border-radius: 0;
+  }
+  .window-picker button:last-child { border-right: 0; }
+  .window-picker button[aria-pressed="true"] { background: var(--ink); color: var(--paper); font-weight: 700; }
+
+  /* --- figures ----------------------------------------------------------- */
+  section { margin: 0 0 40px; }
+  .plot-frame { border: 1px solid var(--rule); margin-top: 12px; position: relative; }
+  svg { display: block; width: 100%; }
+  .axis-label, .tick-label { font-size: var(--size-small); fill: var(--muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .gridline { stroke: var(--rule-faint); stroke-width: 1; }
+  .trend-line { fill: none; stroke: var(--ink); stroke-width: 2; stroke-linejoin: round; }
+  .crosshair { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 3; }
+  .cursor-mark { fill: var(--paper); stroke: var(--ink); stroke-width: 2; }
+
+  .probe {
+    position: absolute; pointer-events: none; z-index: 2;
+    background: var(--paper); border: 1px solid var(--ink);
+    padding: 4px 8px; font-size: var(--size-small);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    white-space: nowrap; display: none;
+  }
+  .probe b { font-weight: 700; }
+
+  /* --- hour-of-day profile ----------------------------------------------- */
+  .profile-grid { display: grid; grid-template-columns: 40px repeat(24, 1fr); gap: 2px; margin-top: 12px; }
+  .hour-heading, .day-heading {
+    font-size: var(--size-small); color: var(--muted); text-align: center;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .day-heading { text-align: left; line-height: 22px; }
+  .profile-cell { height: 22px; cursor: default; }
+  /* Absent readings get a texture, not a paler blue — otherwise "quiet" and
+     "never measured" are the same cell, which is the one reading error here
+     that would go unnoticed. */
+  .profile-cell[data-empty] {
+    background: repeating-linear-gradient(45deg,
+      var(--rule-faint) 0 3px, var(--paper) 3px 6px);
+    outline: 1px solid var(--rule-faint); outline-offset: -1px;
+  }
+
+  .ramp-legend { display: flex; align-items: center; gap: 2px; margin-top: 14px; font-size: var(--size-small);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--muted); }
+  .ramp-legend span[data-swatch] { width: 34px; height: 12px; display: inline-block; }
+  .ramp-legend b { font-weight: 400; padding: 0 6px 0 2px; }
+
+  /* --- tables ------------------------------------------------------------ */
+  table { border-collapse: collapse; font-size: var(--size-small); }
+  caption { text-align: left; color: var(--muted); padding-bottom: 6px; }
+  th, td { padding: 2px 10px 2px 0; text-align: left; vertical-align: baseline; }
+  th { font-weight: 700; }
+  thead th { border-bottom: 1px solid var(--rule); }
+  tbody td:first-child, .figure-value { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .coverage-figures { margin-bottom: 36px; }
+  .coverage-figures td:last-child, .reading-table td { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .reading-table { margin-top: 0; width: 100%; }
+  /* Every bucket stays in the DOM — a 30-day window is 180 rows and would
+     otherwise be most of the page. Scrolls instead of truncating. */
+  .reading-scroll { max-height: 420px; overflow-y: auto; border: 1px solid var(--rule); margin-top: 8px; padding: 0 10px; }
+  .reading-scroll thead th { position: sticky; top: 0; background: var(--paper); }
+
+  .note { color: var(--muted); font-size: var(--size-small); max-width: 62ch; margin: 8px 0 0; }
+  .edition {
+    margin-top: 48px; padding-top: 8px; border-top: 1px solid var(--rule);
+    color: var(--muted); font-size: var(--size-small);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+</style>
+</head>
+<body>
+
+<h1>Office loudness</h1>
+<p class="standfirst">
+  Energy-averaged sound level from the panel microphone, one reading per ten seconds.
+  Values are dBFS and uncalibrated — comparable against each other over time, not
+  absolute sound pressure.
+</p>
+
+<nav class="window-picker" id="windowPicker" aria-label="Time range"></nav>
+
+<table class="coverage-figures">
+  <caption>Coverage</caption>
+  <tbody id="coverageBody"></tbody>
+</table>
+
+<section>
+  <h2>Level over time</h2>
+  <div class="plot-frame">
+    <svg id="trendPlot" role="img" aria-label="Loudness over the selected window"></svg>
+    <div class="probe" id="trendProbe"></div>
+  </div>
+  <p class="note" id="trendNote"></p>
+</section>
+
+<section>
+  <h2>Hour of day by weekday</h2>
+  <div class="profile-grid" id="profileGrid"></div>
+  <div class="ramp-legend" id="rampLegend"></div>
+  <p class="note" id="profileNote"></p>
+</section>
+
+<section>
+  <h2>Readings</h2>
+  <p class="note" id="readingCount"></p>
+  <div class="reading-scroll">
+    <table class="reading-table">
+      <thead><tr><th>Bucket start</th><th>Leq dBFS</th><th>Peak dBFS</th><th>Samples</th></tr></thead>
+      <tbody id="readingBody"></tbody>
+    </table>
+  </div>
+</section>
+
+<p class="edition" id="edition">loading…</p>
+
+<script>
+(function () {
+  'use strict';
+
+  var WINDOWS = [
+    { key: '6h',  text: '6 hours' },
+    { key: '24h', text: '24 hours' },
+    { key: '7d',  text: '7 days' },
+    { key: '30d', text: '30 days' }
+  ];
+  var DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  var RAMP = ['--leq-1', '--leq-2', '--leq-3', '--leq-4', '--leq-5'];
+  var PAD = { top: 16, right: 16, bottom: 32, left: 56 };
+
+  var state = { window: '24h', data: null };
+  var tz = 'UTC';
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (e) {}
+
+  var el = function (id) { return document.getElementById(id); };
+  var svgNS = 'http://www.w3.org/2000/svg';
+
+  function node(name, attrs, text) {
+    var n = document.createElementNS(svgNS, name);
+    for (var k in attrs) n.setAttribute(k, attrs[k]);
+    if (text != null) n.textContent = text;
+    return n;
+  }
+
+  // A 7-day window labelled with clock times alone prints "10:00" at both ends,
+  // seven days apart. Past a day, the axis has to carry the date.
+  function axisTime(iso, windowKey) {
+    var d = new Date(iso);
+    if (windowKey === '6h' || windowKey === '24h') {
+      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+    }
+    if (windowKey === '30d') {
+      return d.toLocaleDateString([], { month: 'short', day: '2-digit' });
+    }
+    return d.toLocaleDateString([], { weekday: 'short' }) + ' ' +
+           d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+  function stamp(iso) {
+    return new Date(iso).toLocaleString([], {
+      year: 'numeric', month: 'short', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hour12: false
+    });
+  }
+
+  // ---- window picker -----------------------------------------------------
+  function buildPicker() {
+    var nav = el('windowPicker');
+    WINDOWS.forEach(function (w) {
+      var b = document.createElement('button');
+      b.textContent = w.text;
+      b.setAttribute('aria-pressed', String(w.key === state.window));
+      b.onclick = function () {
+        state.window = w.key;
+        Array.prototype.forEach.call(nav.children, function (c) {
+          c.setAttribute('aria-pressed', String(c === b));
+        });
+        load();
+      };
+      nav.appendChild(b);
+    });
+  }
+
+  // ---- coverage ----------------------------------------------------------
+  function renderCoverage(d) {
+    var c = d.coverage;
+    var rows = [
+      ['Readings', c.rows.toLocaleString()],
+      ['Window', d.label],
+      ['Bucket', d.bucketSecs >= 3600 ? (d.bucketSecs / 3600) + ' h' : (d.bucketSecs / 60) + ' min'],
+      ['First', c.first ? stamp(c.first) : '—'],
+      ['Last', c.last ? stamp(c.last) : '—'],
+      ['Zero-signal readings', c.silent.toLocaleString() + (c.silent > 0 ? '  (at or below -99 dBFS)' : '')]
+    ];
+    el('coverageBody').innerHTML = rows.map(function (r) {
+      return '<tr><th scope="row">' + r[0] + '</th><td>' + r[1] + '</td></tr>';
+    }).join('');
+  }
+
+  // ---- trend -------------------------------------------------------------
+  function renderTrend(series, windowKey) {
+    var svg = el('trendPlot');
+    svg.innerHTML = '';
+    var probe = el('trendProbe');
+    probe.style.display = 'none';
+
+    var w = svg.clientWidth || 1000;
+    var h = 260;
+    svg.setAttribute('height', h);
+    svg.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+
+    if (!series.length) {
+      svg.appendChild(node('text', {
+        x: w / 2, y: h / 2, 'text-anchor': 'middle', class: 'axis-label'
+      }, 'No readings in this window'));
+      el('trendNote').textContent = '';
+      return;
+    }
+
+    var plotW = w - PAD.left - PAD.right;
+    var plotH = h - PAD.top - PAD.bottom;
+    var lo = Math.min.apply(null, series.map(function (p) { return p.leq; }));
+    var hi = Math.max.apply(null, series.map(function (p) { return p.leq; }));
+    // Round outward to whole decibels and keep a floor of 6 dB of range so a
+    // flat stretch doesn't get magnified into fake drama.
+    lo = Math.floor(lo) - 1; hi = Math.ceil(hi) + 1;
+    if (hi - lo < 6) { var mid = (hi + lo) / 2; lo = mid - 3; hi = mid + 3; }
+
+    var t0 = new Date(series[0].bucket).getTime();
+    var t1 = new Date(series[series.length - 1].bucket).getTime();
+    var span = Math.max(1, t1 - t0);
+    var xOf = function (iso) { return PAD.left + ((new Date(iso).getTime() - t0) / span) * plotW; };
+    var yOf = function (v) { return PAD.top + (1 - (v - lo) / (hi - lo)) * plotH; };
+
+    // y gridlines + labels
+    var ticks = 4;
+    for (var i = 0; i <= ticks; i++) {
+      var v = lo + (hi - lo) * (i / ticks);
+      var y = yOf(v);
+      svg.appendChild(node('line', { x1: PAD.left, y1: y, x2: w - PAD.right, y2: y, class: 'gridline' }));
+      svg.appendChild(node('text', {
+        x: PAD.left - 8, y: y + 5, 'text-anchor': 'end', class: 'tick-label'
+      }, v.toFixed(0)));
+    }
+    // Unit sits in the empty space above the top gridline. At the bottom it
+    // collided with the first x tick, which shares the same left edge.
+    svg.appendChild(node('text', {
+      x: PAD.left, y: PAD.top - 4, class: 'axis-label'
+    }, 'dBFS'));
+
+    // x labels: first, middle, last only — 14px type collides past that
+    [0, Math.floor(series.length / 2), series.length - 1].forEach(function (idx, j) {
+      if (idx < 0 || idx >= series.length) return;
+      svg.appendChild(node('text', {
+        x: xOf(series[idx].bucket), y: PAD.top + plotH + 18,
+        'text-anchor': j === 0 ? 'start' : (j === 2 ? 'end' : 'middle'),
+        class: 'tick-label'
+      }, axisTime(series[idx].bucket, windowKey)));
+    });
+
+    var d = series.map(function (p, i) {
+      return (i ? 'L' : 'M') + xOf(p.bucket).toFixed(1) + ' ' + yOf(p.leq).toFixed(1);
+    }).join(' ');
+    svg.appendChild(node('path', { d: d, class: 'trend-line' }));
+
+    // hover layer
+    var cross = node('line', { class: 'crosshair', y1: PAD.top, y2: PAD.top + plotH, x1: 0, x2: 0 });
+    var mark = node('circle', { class: 'cursor-mark', r: 4, cx: -99, cy: -99 });
+    cross.style.display = 'none'; mark.style.display = 'none';
+    svg.appendChild(cross); svg.appendChild(mark);
+
+    svg.onmousemove = function (ev) {
+      var box = svg.getBoundingClientRect();
+      var mx = (ev.clientX - box.left) * (w / box.width);
+      var best = 0, bestD = Infinity;
+      for (var k = 0; k < series.length; k++) {
+        var dx = Math.abs(xOf(series[k].bucket) - mx);
+        if (dx < bestD) { bestD = dx; best = k; }
+      }
+      var p = series[best];
+      var px = xOf(p.bucket), py = yOf(p.leq);
+      cross.setAttribute('x1', px); cross.setAttribute('x2', px);
+      mark.setAttribute('cx', px); mark.setAttribute('cy', py);
+      cross.style.display = ''; mark.style.display = '';
+      probe.style.display = 'block';
+      probe.innerHTML = '<b>' + p.leq.toFixed(1) + ' dBFS</b><br>peak ' +
+        p.peak.toFixed(1) + '<br>' + stamp(p.bucket) + '<br>' + p.n + ' samples';
+      var scale = box.width / w;
+      var left = px * scale + 12;
+      if (left + probe.offsetWidth > box.width) left = px * scale - probe.offsetWidth - 12;
+      probe.style.left = Math.max(0, left) + 'px';
+      probe.style.top = Math.max(0, py * scale - 10) + 'px';
+    };
+    svg.onmouseleave = function () {
+      cross.style.display = 'none'; mark.style.display = 'none'; probe.style.display = 'none';
+    };
+
+    el('trendNote').textContent = series.length + ' buckets. Hover for the exact reading.';
+  }
+
+  // ---- hour profile ------------------------------------------------------
+  function renderProfile(profile, tzName) {
+    var grid = el('profileGrid');
+    grid.innerHTML = '';
+    var byKey = {};
+    var lo = Infinity, hi = -Infinity;
+    profile.forEach(function (c) {
+      byKey[c.dow + ':' + c.hour] = c;
+      if (c.leq < lo) lo = c.leq;
+      if (c.leq > hi) hi = c.leq;
+    });
+    var span = hi - lo;
+
+    grid.appendChild(Object.assign(document.createElement('div'), { className: 'day-heading' }));
+    for (var hr = 0; hr < 24; hr++) {
+      var head = document.createElement('div');
+      head.className = 'hour-heading';
+      // Every third hour only; 14px is the floor and all 24 will not fit.
+      head.textContent = hr % 3 === 0 ? String(hr) : '';
+      grid.appendChild(head);
+    }
+
+    for (var dow = 1; dow <= 7; dow++) {
+      var label = document.createElement('div');
+      label.className = 'day-heading';
+      label.textContent = DAYS[dow - 1];
+      grid.appendChild(label);
+      for (var h2 = 0; h2 < 24; h2++) {
+        var cell = document.createElement('div');
+        cell.className = 'profile-cell';
+        var c = byKey[dow + ':' + h2];
+        if (!c) {
+          cell.setAttribute('data-empty', '');
+          cell.title = DAYS[dow - 1] + ' ' + String(h2).padStart(2, '0') + ':00 — no readings';
+        } else {
+          var bin = span > 0 ? Math.min(4, Math.floor(((c.leq - lo) / span) * 5)) : 2;
+          cell.style.background = 'var(' + RAMP[bin] + ')';
+          cell.title = DAYS[dow - 1] + ' ' + String(h2).padStart(2, '0') + ':00 — ' +
+            c.leq.toFixed(1) + ' dBFS, ' + c.n + ' samples';
+        }
+        grid.appendChild(cell);
+      }
+    }
+
+    var legend = el('rampLegend');
+    if (!isFinite(lo)) { legend.innerHTML = ''; el('profileNote').textContent = ''; return; }
+    var parts = ['<b>' + lo.toFixed(0) + '</b>'];
+    RAMP.forEach(function (v) { parts.push('<span data-swatch style="background:var(' + v + ')"></span>'); });
+    parts.push('<b>' + hi.toFixed(0) + ' dBFS</b>');
+    parts.push('<span data-swatch data-empty style="margin-left:18px;background:repeating-linear-gradient(45deg,var(--rule-faint) 0 3px,var(--paper) 3px 6px);outline:1px solid var(--rule-faint);outline-offset:-1px"></span><b>no readings</b>');
+    legend.innerHTML = parts.join('');
+    el('profileNote').textContent = 'Clock hours in ' + tzName +
+      '. Each cell energy-averages every reading that fell in that hour across the window.';
+  }
+
+  // ---- table -------------------------------------------------------------
+  // Chronological, matching the chart — this is the chart's readable equivalent,
+  // so it has to carry the same ordering. Every bucket is present; the region
+  // scrolls rather than truncating, so nothing is silently dropped.
+  function renderTable(series) {
+    el('readingBody').innerHTML = series.map(function (p) {
+      return '<tr><td>' + stamp(p.bucket) + '</td><td>' + p.leq.toFixed(1) +
+        '</td><td>' + p.peak.toFixed(1) + '</td><td>' + p.n + '</td></tr>';
+    }).join('');
+    el('readingCount').textContent = series.length === 0 ? 'No buckets in this window.'
+      : 'All ' + series.length + ' buckets, oldest first — the same numbers as the chart above.';
+  }
+
+  // ---- load --------------------------------------------------------------
+  var inflight = 0;
+  function load() {
+    el('edition').textContent = 'loading…';
+    // Sequence the requests. Clicking through the ranges can leave a slower
+    // earlier response in flight, and without this it lands last and wins,
+    // leaving the picker and the charts describing different windows.
+    var ticket = ++inflight;
+    fetch('/api/loudness/summary?window=' + encodeURIComponent(state.window) +
+          '&tz=' + encodeURIComponent(tz))
+      .then(function (r) {
+        return r.json().then(function (j) {
+          if (!r.ok) throw new Error(j.detail || j.error || ('HTTP ' + r.status));
+          return j;
+        });
+      })
+      .then(function (d) {
+        if (ticket !== inflight) return; // a newer window was requested
+        state.data = d;
+        renderCoverage(d);
+        renderTrend(d.series, d.window);
+        renderProfile(d.profile, d.tz);
+        renderTable(d.series);
+        el('edition').textContent =
+          'generated ' + stamp(d.generatedAt) + ' · ' + d.coverage.rows.toLocaleString() +
+          ' readings · window ' + d.window + ' · buckets of ' + d.bucketSecs + 's · zone ' + d.tz +
+          ' · source /api/loudness/summary';
+      })
+      .catch(function (err) {
+        el('edition').textContent = 'failed to load: ' + err.message;
+      });
+  }
+
+  buildPicker();
+  load();
+  var resizeTimer;
+  window.addEventListener('resize', function () {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () {
+      if (state.data) renderTrend(state.data.series, state.data.window);
+    }, 150);
+  });
+})();
+</script>
+</body>
+</html>

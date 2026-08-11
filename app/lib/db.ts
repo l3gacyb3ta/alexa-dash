@@ -69,3 +69,66 @@ export async function recentSamples(limit: number): Promise<LoudnessRow[]> {
   );
   return rows as LoudnessRow[];
 }
+
+// Averaging happens in SQL, in the power domain, for the same reason the client
+// does it that way: mean-of-decibels under-reports loud moments badly. Every
+// aggregate below converts to power, averages, and converts back exactly once.
+const LEQ = `(10 * log(10::numeric, avg(power(10::numeric, (leq_dbfs / 10.0)::numeric))))::float8`;
+
+export type Bucket = { bucket: string; leq: number; peak: number; n: number };
+export type ProfileCell = { dow: number; hour: number; leq: number; n: number };
+
+/** Params: [bucketSecs, hours] */
+export const SERIES_SQL =
+  `select date_bin(make_interval(secs => $1::int), ts, timestamptz '2000-01-01') as bucket,
+          ${LEQ} as leq,
+          max(peak_dbfs)::float8 as peak,
+          count(*)::int as n
+   from office_loudness
+   where ts >= now() - make_interval(hours => $2::int)
+   group by 1
+   order by 1`;
+
+/** Evenly spaced buckets across the window — the shape over time. */
+export async function bucketedSeries(hours: number, bucketSecs: number): Promise<Bucket[]> {
+  const rows = await db().query(SERIES_SQL, [bucketSecs, hours]);
+  return rows as Bucket[];
+}
+
+/**
+ * Hour of day by weekday. Bucketing by clock hour only means anything in a
+ * fixed zone, so the caller passes one — `at time zone` is a bound parameter,
+ * and an unknown zone name errors in Postgres rather than silently shifting.
+ */
+/** Params: [tz, hours] */
+export const PROFILE_SQL =
+  `select extract(isodow from ts at time zone $1)::int as dow,
+          extract(hour   from ts at time zone $1)::int as hour,
+          ${LEQ} as leq,
+          count(*)::int as n
+   from office_loudness
+   where ts >= now() - make_interval(hours => $2::int)
+   group by 1, 2
+   order by 1, 2`;
+
+export async function hourProfile(hours: number, tz: string): Promise<ProfileCell[]> {
+  const rows = await db().query(PROFILE_SQL, [tz, hours]);
+  return rows as ProfileCell[];
+}
+
+export type Coverage = { rows: number; first: string | null; last: string | null; silent: number };
+
+/** Params: [hours] */
+export const COVERAGE_SQL =
+  `select count(*)::int as rows,
+          min(ts) as first,
+          max(ts) as last,
+          count(*) filter (where leq_dbfs <= -99)::int as silent
+   from office_loudness
+   where ts >= now() - make_interval(hours => $1::int)`;
+
+/** Row count, span, and the phantom-silence count worth keeping an eye on. */
+export async function coverage(hours: number): Promise<Coverage> {
+  const rows = (await db().query(COVERAGE_SQL, [hours])) as Coverage[];
+  return rows[0] ?? { rows: 0, first: null, last: null, silent: 0 };
+}
