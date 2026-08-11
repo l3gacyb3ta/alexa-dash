@@ -34,3 +34,81 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+
+## Office loudness logging
+
+The panel listens on its own microphone, averages the level over 10-second
+windows, and writes one row per window to Postgres for Metabase to query.
+
+Audio never leaves the device. The browser computes a single number per window
+and posts that; no samples are recorded, buffered to disk, or transmitted.
+
+### Setup
+
+1. Apply the schema to your Neon database:
+
+   ```bash
+   psql "$DATABASE_URL" -f db/loudness.sql
+   ```
+
+2. Set the environment variables:
+
+   | Variable | Required | Purpose |
+   | --- | --- | --- |
+   | `DATABASE_URL` | yes | Neon connection string |
+   | `NEXT_PUBLIC_LOUDNESS_DEVICE` | no | Row label, defaults to `office` |
+   | `LOUDNESS_INGEST_TOKEN` | no | If set, `POST /api/loudness` requires it |
+   | `NEXT_PUBLIC_LOUDNESS_INGEST_TOKEN` | no | Same value, for the panel to send |
+
+   The ingest token is shipped to the browser, so it is not really a secret —
+   it keeps drive-by bots out of the table, nothing more.
+
+3. Point Metabase at the same Neon database and add `office_loudness` to your
+   models. Metabase has no ingest API; it only queries, which is why the data
+   lands in Postgres first.
+
+### Getting the microphone to work in WallPanel
+
+Two things have to line up, and both fail silently if you miss them:
+
+- **WallPanel needs the Android mic permission.** Its manifest already declares
+  `RECORD_AUDIO` and `MODIFY_AUDIO_SETTINGS` specifically to support recording
+  from the loaded page, but Android still has to grant it. Check the app's
+  permissions in system settings if the panel shows `mic denied`.
+- **The dashboard must be served over HTTPS.** `navigator.mediaDevices` only
+  exists in a secure context. Plain `http://` over the LAN leaves it undefined
+  and the panel will show `no mic api` — `localhost` is the only exception.
+
+The header readout doubles as the diagnostic: `mic…` while starting,
+`no mic api` for an insecure context, `mic denied` for a refused permission,
+then a live dB figure once it is running.
+
+One caveat specific to the Echo Show: its microphone is normally owned by the
+Alexa wake-word service. If WallPanel can't get an exclusive capture handle you
+will see `mic error`, and the fix is a separate USB mic rather than anything in
+this code.
+
+### Reading the numbers
+
+The stored value is **dBFS**, not dB SPL — decibels relative to a full-scale
+sample, which is uncalibrated. It is comparable against itself over time on the
+same mic in the same spot, but it is not an absolute sound level. To get real
+SPL, put a calibrated meter next to the panel, note the offset between the two
+readings at a steady level, and add that constant in Metabase.
+
+`leq_dbfs` is an energy average (Leq), not a mean of decibel values — the power
+is averaged across the window and converted to dB once at the end. Averaging dB
+directly would badly under-weight loud moments: half a window of silence and
+half at −20 dB is −23 dB, but a naive mean reports −50 dB.
+
+Automatic gain control, noise suppression, and echo cancellation are all
+explicitly disabled on the capture stream. They are tuned for voice calls and
+would renormalise exactly the level being measured.
+
+### Storage
+
+One row per 10 seconds is ~3.15M rows and roughly **285 MB per year**, which
+fits a 0.5 GB Neon project for well over a year but not two. `db/loudness.sql`
+ends with a rollup that folds anything older than 14 days into per-minute rows,
+dropping the long-run cost to ~47 MB/year. Schedule it when you want it; the
+raw table works fine untouched until then.
