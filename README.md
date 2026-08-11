@@ -67,26 +67,81 @@ and posts that; no samples are recorded, buffered to disk, or transmitted.
    models. Metabase has no ingest API; it only queries, which is why the data
    lands in Postgres first.
 
-### Getting the microphone to work in WallPanel
+### Choosing a browser: stock WallPanel will not work
 
-Two things have to line up, and both fail silently if you miss them:
+**Stock WallPanel cannot give a web page the microphone.** Granting the app the
+Android mic permission does not help, because nothing in it ever checks that
+permission. This has been open as [thecowan/wallpanel-android#1][wp1] since July
+2018, filed by the maintainer himself and never resolved.
 
-- **WallPanel needs the Android mic permission.** Its manifest already declares
-  `RECORD_AUDIO` and `MODIFY_AUDIO_SETTINGS` specifically to support recording
-  from the loaded page, but Android still has to grant it. Check the app's
-  permissions in system settings if the panel shows `mic denied`.
-- **The dashboard must be served over HTTPS.** `navigator.mediaDevices` only
-  exists in a secure context. Plain `http://` over the LAN leaves it undefined
-  and the panel will show `no mic api` — `localhost` is the only exception.
+[wp1]: https://github.com/thecowan/wallpanel-android/issues/1
 
-The header readout doubles as the diagnostic: `mic…` while starting,
-`no mic api` for an insecure context, `mic denied` for a refused permission,
-then a live dB figure once it is running.
+The cause is in `BrowserActivityNative.kt`. Its `onPermissionRequest` forwards
+the WebView resource string straight into a system permission check:
 
-One caveat specific to the Echo Show: its microphone is normally owned by the
-Alexa wake-word service. If WallPanel can't get an exclusive capture handle you
-will see `mic error`, and the fix is a separate USB mic rather than anything in
-this code.
+```kotlin
+PermissionRequest.RESOURCE_AUDIO_CAPTURE -> askForWebkitPermission(it, ...)
+// ...
+ContextCompat.checkSelfPermission(applicationContext, permission)
+```
+
+`PermissionRequest.RESOURCE_AUDIO_CAPTURE` is `"android.webkit.resource.AUDIO_CAPTURE"`
+— a WebView identifier, not an Android permission. No package declares it, so
+the check returns `PERMISSION_DENIED` every time and `grant()` is never reached.
+Two further defects sit behind it: the `shouldShowRequestPermissionRationale`
+branch is empty, and the class has no `onRequestPermissionsResult`, so even a
+granted dialog never resolves the pending request.
+
+`patches/wallpanel-mic-fix.patch` fixes all three against upstream `master`.
+To rebuild it: apply the patch, drop the `google-services`/`crashlytics` plugins
+and Firebase dependencies (all already dead code — `FirebaseApp.initializeApp`
+is commented out), replace the dead `jcenter()` with `mavenCentral()`, and add a
+`local.properties` with `sdk.dir` plus stub `code`/`hassUrl`/`broker`/
+`brokerPass`/`brokerUsername` keys, which the dev flavor reads at configure time
+regardless of which flavor you assemble. Build with **JDK 11** — Gradle 6.5 will
+not run on anything newer.
+
+Sign it with `apksigner` from **build-tools 31 or later**, passing
+`--alignment-preserved`, and `zipalign -p 4` before signing rather than after
+(aligning afterwards invalidates the v2/v3 signatures):
+
+```bash
+zipalign -p -f 4 app-prod-release-unsigned.apk aligned.apk
+apksigner sign --alignment-preserved --ks your.jks --out signed.apk aligned.apk
+zipalign -c -v 4 signed.apk   # must print "Verification succesful"
+```
+
+("succesful" is [sic] — the misspelling is in the `zipalign` binary itself, so
+that is the string to match on. Do not correct it.)
+
+The build-tools 30 `apksigner` rewrites the archive during v1 JAR signing and
+silently drops the alignment, with no flag to prevent it. That leaves
+`resources.arsc` off a 4-byte boundary, and since Android 11 the platform
+requires it to be both uncompressed *and* 4-byte aligned — an APK that isn't
+fails to install with a bare "There was a problem parsing the package", which
+reads like a corrupt download or an architecture mismatch and is neither.
+
+The patched APK is signed with a self-signed key, so it cannot upgrade a
+Play-store install; uninstall the original first.
+
+Two alternatives if you would rather not run a patched build:
+
+- **Fully Kiosk Browser**, which has an explicit *Enable Microphone Access*
+  setting that grants the WebView permission correctly. It is a PLUS (paid)
+  feature. This repo already targets Fully elsewhere — `AwayOverlay` and
+  `DimOverlay` bind `window.fully` key events for the volume-key shortcuts.
+- **Capture somewhere else entirely.** `POST /api/loudness` accepts JSON from
+  any client, so a Pi with a USB mic in the room needs no changes to this code
+  and measures better than a wall panel's mic array anyway.
+
+Whatever runs it, the dashboard must be served over **HTTPS** —
+`navigator.mediaDevices` only exists in a secure context, and `localhost` is the
+only exception.
+
+The header readout is the diagnostic, and names the actual failure: `no mic api`
+for an insecure context, `mic denied · NotAllowedError` for a refused
+permission, `mic error · NotReadableError` if something else holds the mic.
+Full detail, including the secure-context flag and origin, goes to the console.
 
 ### Reading the numbers
 

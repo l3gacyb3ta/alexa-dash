@@ -30,8 +30,13 @@ export function buildInsert(
   });
 
   return {
+    // A retried batch legitimately resends windows we already stored, so let the
+    // unique index absorb them. RETURNING then counts what was actually written
+    // rather than what was offered.
     text: `insert into office_loudness (ts, device, leq_dbfs, peak_dbfs, frames)
-           values ${rows.join(', ')}`,
+           values ${rows.join(', ')}
+           on conflict (ts, device) do nothing
+           returning ts`,
     params,
   };
 }
@@ -42,8 +47,8 @@ export async function insertSamples(
 ): Promise<number> {
   if (samples.length === 0) return 0;
   const { text, params } = buildInsert(device, samples);
-  await db().query(text, params);
-  return samples.length;
+  const written = await db().query(text, params);
+  return Array.isArray(written) ? written.length : 0;
 }
 
 export type LoudnessRow = {

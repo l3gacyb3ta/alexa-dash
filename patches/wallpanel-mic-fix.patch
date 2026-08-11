@@ -1,0 +1,115 @@
+diff --git a/WallPanelApp/src/main/java/com/thanksmister/iot/wallpanel/ui/activities/BaseBrowserActivity.kt b/WallPanelApp/src/main/java/com/thanksmister/iot/wallpanel/ui/activities/BaseBrowserActivity.kt
+index 2bf869f..297cada 100644
+--- a/WallPanelApp/src/main/java/com/thanksmister/iot/wallpanel/ui/activities/BaseBrowserActivity.kt
++++ b/WallPanelApp/src/main/java/com/thanksmister/iot/wallpanel/ui/activities/BaseBrowserActivity.kt
+@@ -381,5 +381,8 @@ abstract class BaseBrowserActivity : DaggerAppCompatActivity() {
+         const val BROADCAST_ACTION_OPEN_SETTINGS = "BROADCAST_ACTION_OPEN_SETTINGS"
+         const val REQUEST_CODE_PERMISSION_AUDIO = 12
+         const val REQUEST_CODE_PERMISSION_CAMERA = 13
++        // One code for a whole WebView PermissionRequest, however many resources
++        // it covers, so the request is granted or denied as a single unit.
++        const val REQUEST_CODE_PERMISSION_WEBKIT = 14
+     }
+ }
+\ No newline at end of file
+diff --git a/WallPanelApp/src/main/java/com/thanksmister/iot/wallpanel/ui/activities/BrowserActivityNative.kt b/WallPanelApp/src/main/java/com/thanksmister/iot/wallpanel/ui/activities/BrowserActivityNative.kt
+index 75a9ddb..2fb27d5 100644
+--- a/WallPanelApp/src/main/java/com/thanksmister/iot/wallpanel/ui/activities/BrowserActivityNative.kt
++++ b/WallPanelApp/src/main/java/com/thanksmister/iot/wallpanel/ui/activities/BrowserActivityNative.kt
+@@ -158,17 +158,30 @@ class BrowserActivityNative : BaseBrowserActivity(), LifecycleObserver {
+ 
+             @RequiresApi(Build.VERSION_CODES.LOLLIPOP)
+             override fun onPermissionRequest(request: PermissionRequest?) {
+-                super.onPermissionRequest(request)
++                // Deliberately not calling super: the base implementation resolves
++                // the request itself, and a request may only be resolved once.
+                 webkitPermissionRequest = request
+-                request?.resources?.forEach {
+-                    when(it){
+-                        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+-                            askForWebkitPermission(it, REQUEST_CODE_PERMISSION_AUDIO)
+-                        }
+-                        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+-                            askForWebkitPermission(it, REQUEST_CODE_PERMISSION_CAMERA)
+-                        }
+-                    }
++                if (request == null) {
++                    return
++                }
++                // Resolve the whole request as a unit. A page asking for audio and
++                // video must not have the camera granted on the strength of the
++                // microphone alone, so gather every Android permission the request
++                // implies and only grant once all of them are held.
++                val required = request.resources.orEmpty().mapNotNull { androidPermissionFor(it) }
++                if (required.isEmpty()) {
++                    webkitPermissionRequest = null
++                    request.deny()
++                    return
++                }
++                val missing = required.filter {
++                    ContextCompat.checkSelfPermission(applicationContext, it) != PackageManager.PERMISSION_GRANTED
++                }
++                if (missing.isEmpty()) {
++                    webkitPermissionRequest = null
++                    request.grant(request.resources)
++                } else {
++                    ActivityCompat.requestPermissions(this@BrowserActivityNative, missing.toTypedArray(), REQUEST_CODE_PERMISSION_WEBKIT)
+                 }
+             }
+ 
+@@ -405,20 +418,43 @@ class BrowserActivityNative : BaseBrowserActivity(), LifecycleObserver {
+         playlistHandler?.postDelayed(playlistRunnable, 10)
+     }
+ 
++    /**
++     * The Android permission guarding a WebView resource. These are separate
++     * namespaces: PermissionRequest.RESOURCE_* values are WebView identifiers and
++     * are not permissions, so passing one to checkSelfPermission never succeeds.
++     */
+     @RequiresApi(Build.VERSION_CODES.LOLLIPOP)
+-    fun askForWebkitPermission(permission: String, requestCode: Int) {
+-        if (ContextCompat.checkSelfPermission(applicationContext, permission) != PackageManager.PERMISSION_GRANTED) {
+-            // Should we show an explanation?
+-            if (ActivityCompat.shouldShowRequestPermissionRationale(this, permission)) {
+-                // Show an expanation to the user *asynchronously* -- don't block
+-                // this thread waiting for the user's response! After the user
+-                // sees the explanation, try again to request the permission.
+-            } else {
+-                // No explanation needed, we can request the permission.
+-                ActivityCompat.requestPermissions(this, arrayOf(permission), requestCode)
+-            }
++    private fun androidPermissionFor(resource: String): String? = when (resource) {
++        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Manifest.permission.RECORD_AUDIO
++        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA
++        else -> null
++    }
++
++    /**
++     * Resolve the pending WebView request once Android answers. Without this the
++     * permission dialog could be accepted and the page still never granted, because
++     * nothing carried the result back to the PermissionRequest.
++     */
++    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
++        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
++        if (requestCode != REQUEST_CODE_PERMISSION_WEBKIT) {
++            return
++        }
++        val pending = webkitPermissionRequest
++        webkitPermissionRequest = null
++        if (pending == null) {
++            return
++        }
++        // Every permission asked for was needed by this one request, so a single
++        // refusal denies the whole thing rather than granting a subset.
++        val granted = grantResults.isNotEmpty() &&
++                grantResults.all { it == PackageManager.PERMISSION_GRANTED }
++        if (granted) {
++            Timber.d("Granting webkit permission for ${pending.resources?.joinToString()}")
++            pending.grant(pending.resources)
+         } else {
+-            webkitPermissionRequest?.grant(webkitPermissionRequest?.resources)
++            Timber.d("Denying webkit permission, Android permission refused")
++            pending.deny()
+         }
+     }
+ 

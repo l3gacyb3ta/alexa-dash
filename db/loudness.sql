@@ -15,9 +15,12 @@ create table if not exists office_loudness (
   frames     integer     not null   -- audio frames averaged; coverage check
 );
 
--- Single index: every question Metabase will ask is "over this time range",
--- and device cardinality is 1. A second index would cost ~30 B/row for nothing.
-create index if not exists office_loudness_ts_idx on office_loudness (ts desc);
+-- Single index, and it is UNIQUE: a retried batch (network blip, kiosk reload)
+-- legitimately resends windows already stored, and without this the duplicates
+-- land silently and skew every average in Metabase. Leading on ts also serves
+-- the range queries, so one index covers both jobs.
+create unique index if not exists office_loudness_ts_device_idx
+  on office_loudness (ts, device);
 
 
 -- ---------------------------------------------------------------------------
