@@ -2,6 +2,7 @@ import { getAuthor } from '@/app/lib/airtable';
 import Clock from '@/app/components/Clock';
 import SpotifyControls from '@/app/components/SpotifyControls';
 import ArenaImage from '@/app/components/ArenaImage';
+import LoudnessMeter from '@/app/components/LoudnessMeter';
 
 
 
@@ -36,7 +37,10 @@ export default async function Home() {
           <span style={{ color: 'var(--p-bg)' }} className="text-sm font-bold tracking-tight">{author.name}</span>
           <span style={{ color: 'var(--p-bg)', opacity: 0.6 }} className="text-xs font-medium">2026 Gap Year</span>
         </div>
-        <Clock invert />
+        <div className="flex items-center gap-4">
+          <LoudnessMeter invert />
+          <Clock invert />
+        </div>
       </header>
 
       {/* Stats grid */}
