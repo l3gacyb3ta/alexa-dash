@@ -16,8 +16,28 @@ where a.ts = b.ts
 
 drop index if exists office_loudness_ts_idx;
 
-create unique index if not exists office_loudness_ts_device_idx
+-- Drop the target name too. CREATE UNIQUE INDEX IF NOT EXISTS will happily skip
+-- an existing index of the same name even if that index is NOT unique, which
+-- would leave ON CONFLICT (ts, device) with nothing to target — and it would
+-- fail at ingest time rather than here.
+drop index if exists office_loudness_ts_device_idx;
+
+create unique index office_loudness_ts_device_idx
   on office_loudness (ts, device);
+
+-- Fail loudly rather than let a silent skip surface later as broken ingestion.
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_index i
+    join pg_class c on c.oid = i.indexrelid
+    where c.relname = 'office_loudness_ts_device_idx'
+      and i.indisunique
+  ) then
+    raise exception 'office_loudness_ts_device_idx exists but is not UNIQUE';
+  end if;
+end $$;
 
 commit;
 

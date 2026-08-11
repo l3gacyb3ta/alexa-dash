@@ -111,6 +111,9 @@ apksigner sign --alignment-preserved --ks your.jks --out signed.apk aligned.apk
 zipalign -c -v 4 signed.apk   # must print "Verification succesful"
 ```
 
+("succesful" is [sic] — the misspelling is in the `zipalign` binary itself, so
+that is the string to match on. Do not correct it.)
+
 The build-tools 30 `apksigner` rewrites the archive during v1 JAR signing and
 silently drops the alignment, with no flag to prevent it. That leaves
 `resources.arsc` off a 4-byte boundary, and since Android 11 the platform
