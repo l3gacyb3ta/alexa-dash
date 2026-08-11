@@ -160,6 +160,40 @@ Automatic gain control, noise suppression, and echo cancellation are all
 explicitly disabled on the capture stream. They are tuned for voice calls and
 would renormalise exactly the level being measured.
 
+### Looking at the data
+
+`/loudness-dashboard` is a server-rendered route. It queries Postgres directly
+through the connection the app already has, so the charts arrive in the HTML and
+the page ships **no client JavaScript at all** — verified rendering with
+JavaScript disabled. The range picker is four links that set `?range=`, and the
+exact reading for any bucket or hour comes from a native `<title>` tooltip.
+
+`GET /api/loudness/summary?window=6h|24h|7d|30d&tz=<IANA zone>` returns the same
+aggregates as JSON, for curling the data or pointing something else at it.
+
+Set `LOUDNESS_TZ` to the office's zone (defaults to `UTC`). Bucketing by clock
+hour only means something in a fixed zone, and the office has one zone whether or
+not the person reading the page is in it. Postgres rejects an unknown zone rather
+than silently shifting the data.
+
+Three things worth knowing before changing that page:
+
+- **The Leq maths is in SQL, in `app/lib/db.ts`.** The query text is exported
+  (`SERIES_SQL`, `PROFILE_SQL`, `COVERAGE_SQL`) so it can be run against a plain
+  Postgres in a test — the `@neondatabase/serverless` driver speaks Neon's HTTP
+  protocol and cannot connect to a local database. Every aggregate converts to
+  power, averages, and converts back once; `avg(leq_dbfs)` is always wrong.
+- **Missing readings are hatched, not pale.** The ramp's quietest step still
+  clears 2:1 against the surface so "quiet" cannot be mistaken for "never
+  measured" — an hour the panel was off is a diagonal texture. The ramp direction
+  inverts between light and dark so distance from the surface always means
+  louder; the legend states the direction.
+- **The route takes the viewport as a fixed, scrolling pane.** The root layout is
+  built for the wall panel — `overflow-hidden` body, full height — and this keeps
+  the report scrollable without overriding that globally. For the same reason
+  `AwayOverlay` and `DimOverlay` only bind their keys on `/`: they are kiosk
+  controls, and on a laptop `g` and `h` would dim or blank the report.
+
 ### Storage
 
 One row per 10 seconds is ~3.15M rows and roughly **285 MB per year**, which

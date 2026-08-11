@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { usePathname } from 'next/navigation';
 
 declare global {
   interface Window {
@@ -14,9 +15,13 @@ declare global {
 const VOLUME_UP = 24;
 
 export default function AwayOverlay() {
+  // Kiosk controls. Other routes (the loudness report) are read on a laptop
+  // where these key handlers would blank the page for no reason.
+  const pathname = usePathname();
   const [away, setAway] = useState(false);
 
   useEffect(() => {
+    if (pathname !== '/') return;
     const toggle = () => setAway(prev => !prev);
 
     if (window.fully) {
@@ -37,7 +42,7 @@ export default function AwayOverlay() {
     };
     document.addEventListener('keydown', keyHandler);
     return () => document.removeEventListener('keydown', keyHandler);
-  }, []);
+  }, [pathname]);
 
   if (!away) return null;
 

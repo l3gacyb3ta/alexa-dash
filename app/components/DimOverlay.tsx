@@ -1,13 +1,18 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { usePathname } from 'next/navigation';
 
 const VOLUME_DOWN = 25;
 
 export default function DimOverlay() {
+  // Kiosk controls. Other routes (the loudness report) are read on a laptop
+  // where these key handlers would blank the page for no reason.
+  const pathname = usePathname();
   const [dimmed, setDimmed] = useState(false);
 
   useEffect(() => {
+    if (pathname !== '/') return;
     const toggle = () => setDimmed(prev => !prev);
 
     if (window.fully) {
@@ -26,7 +31,7 @@ export default function DimOverlay() {
     };
     document.addEventListener('keydown', keyHandler);
     return () => document.removeEventListener('keydown', keyHandler);
-  }, []);
+  }, [pathname]);
 
   return (
     <div
