@@ -27,6 +27,7 @@ const STATUS_LABEL: Record<Exclude<Status, 'listening'>, string> = {
 
 export default function LoudnessMeter({ invert = false }: { invert?: boolean }) {
   const [status, setStatus] = useState<Status>('starting');
+  const [detail, setDetail] = useState('');
   const [latest, setLatest] = useState<LoudnessSample | null>(null);
 
   // Kept in a ref so the pagehide handler always sees the live queue.
@@ -95,7 +96,11 @@ export default function LoudnessMeter({ invert = false }: { invert?: boolean }) 
       // getUserMedia is only exposed in a secure context — https:// or
       // localhost. Plain http:// over the LAN leaves mediaDevices undefined.
       if (!navigator.mediaDevices?.getUserMedia) {
+        // Almost always an insecure origin, but say which so it isn't a guess.
+        const why = window.isSecureContext ? 'no mediaDevices' : 'insecure origin';
+        console.error(`loudness: getUserMedia unavailable (${why}) at ${location.origin}`);
         setStatus('unsupported');
+        setDetail(why);
         return;
       }
 
@@ -110,8 +115,17 @@ export default function LoudnessMeter({ invert = false }: { invert?: boolean }) 
           },
         });
       } catch (e) {
-        const name = e instanceof DOMException ? e.name : '';
+        // The distinction matters: NotAllowedError means the request reached
+        // the permission layer and was refused, NotFoundError means there was
+        // no input device, NotReadableError means something else holds the mic.
+        const name = e instanceof DOMException ? e.name : 'Error';
+        const message = e instanceof Error ? e.message : String(e);
+        console.error(`loudness: getUserMedia failed — ${name}: ${message}`, {
+          secureContext: window.isSecureContext,
+          origin: location.origin,
+        });
         setStatus(name === 'NotAllowedError' ? 'denied' : 'error');
+        setDetail(name);
         return;
       }
 
@@ -174,12 +188,14 @@ export default function LoudnessMeter({ invert = false }: { invert?: boolean }) 
   }, []);
 
   if (status !== 'listening' || !latest) {
+    const label = STATUS_LABEL[status === 'listening' ? 'starting' : status];
     return (
       <span
         style={{ color: invert ? 'var(--p-bg)' : 'var(--p-c2)', opacity: 0.5 }}
         className="font-mono text-xs tabular-nums"
+        title={detail}
       >
-        {STATUS_LABEL[status === 'listening' ? 'starting' : status]}
+        {detail ? `${label} · ${detail}` : label}
       </span>
     );
   }
