@@ -67,18 +67,17 @@ and posts that; no samples are recorded, buffered to disk, or transmitted.
    models. Metabase has no ingest API; it only queries, which is why the data
    lands in Postgres first.
 
-### Choosing a browser: WallPanel will not work
+### Choosing a browser: stock WallPanel will not work
 
-**WallPanel cannot give a web page the microphone.** Don't spend an evening on
-this — it is a known limitation, not a misconfiguration, and no amount of
-granting Android permissions will change it. It has been open as
-[thecowan/wallpanel-android#1][wp1] since July 2018, filed by the maintainer
-himself and never resolved.
+**Stock WallPanel cannot give a web page the microphone.** Granting the app the
+Android mic permission does not help, because nothing in it ever checks that
+permission. This has been open as [thecowan/wallpanel-android#1][wp1] since July
+2018, filed by the maintainer himself and never resolved.
 
 [wp1]: https://github.com/thecowan/wallpanel-android/issues/1
 
-The cause is visible in `BrowserActivityNative.kt`. Its `onPermissionRequest`
-forwards the WebView resource string to a system permission check:
+The cause is in `BrowserActivityNative.kt`. Its `onPermissionRequest` forwards
+the WebView resource string straight into a system permission check:
 
 ```kotlin
 PermissionRequest.RESOURCE_AUDIO_CAPTURE -> askForWebkitPermission(it, ...)
@@ -88,11 +87,24 @@ ContextCompat.checkSelfPermission(applicationContext, permission)
 
 `PermissionRequest.RESOURCE_AUDIO_CAPTURE` is `"android.webkit.resource.AUDIO_CAPTURE"`
 — a WebView identifier, not an Android permission. No package declares it, so
-the check returns `PERMISSION_DENIED` every time and `grant()` is never
-reached. Nothing on that path ever looks at `android.permission.RECORD_AUDIO`,
-which is why granting the mic in system settings has no effect.
+the check returns `PERMISSION_DENIED` every time and `grant()` is never reached.
+Two further defects sit behind it: the `shouldShowRequestPermissionRationale`
+branch is empty, and the class has no `onRequestPermissionsResult`, so even a
+granted dialog never resolves the pending request.
 
-Two options that do work:
+`patches/wallpanel-mic-fix.patch` fixes all three against upstream `master`.
+To rebuild it: apply the patch, drop the `google-services`/`crashlytics` plugins
+and Firebase dependencies (all already dead code — `FirebaseApp.initializeApp`
+is commented out), replace the dead `jcenter()` with `mavenCentral()`, and add a
+`local.properties` with `sdk.dir` plus stub `code`/`hassUrl`/`broker`/
+`brokerPass`/`brokerUsername` keys, which the dev flavor reads at configure time
+regardless of which flavor you assemble. Build with **JDK 11** — Gradle 6.5 will
+not run on anything newer.
+
+The patched APK is signed with a self-signed key, so it cannot upgrade a
+Play-store install; uninstall the original first.
+
+Two alternatives if you would rather not run a patched build:
 
 - **Fully Kiosk Browser**, which has an explicit *Enable Microphone Access*
   setting that grants the WebView permission correctly. It is a PLUS (paid)
@@ -102,8 +114,9 @@ Two options that do work:
   any client, so a Pi with a USB mic in the room needs no changes to this code
   and measures better than a wall panel's mic array anyway.
 
-Either way the dashboard must be served over **HTTPS** — `navigator.mediaDevices`
-only exists in a secure context, and `localhost` is the only exception.
+Whatever runs it, the dashboard must be served over **HTTPS** —
+`navigator.mediaDevices` only exists in a secure context, and `localhost` is the
+only exception.
 
 The header readout is the diagnostic, and names the actual failure: `no mic api`
 for an insecure context, `mic denied · NotAllowedError` for a refused
