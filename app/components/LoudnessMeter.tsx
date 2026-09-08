@@ -12,9 +12,32 @@ import {
   powerToDbfs,
   type LoudnessSample,
 } from '@/app/lib/loudness';
+import { SampleQueue } from '@/app/lib/loudness-queue';
 
 const DEVICE = process.env.NEXT_PUBLIC_LOUDNESS_DEVICE ?? 'office';
 const TOKEN = process.env.NEXT_PUBLIC_LOUDNESS_INGEST_TOKEN;
+
+/**
+ * A POST that never settles used to pin the send lock open forever, and the
+ * queue grew for as long as it hung. Bound the request instead.
+ */
+const POST_TIMEOUT_MS = 20_000;
+
+/**
+ * AbortSignal.timeout needs Chrome 103+, and the panel's WebView may well be
+ * older. Calling it unguarded would throw inside every flush and log nothing at
+ * all, so fall back to an AbortController and finally to no timeout.
+ */
+function abortAfter(ms: number): AbortSignal | undefined {
+  try {
+    if (typeof AbortSignal?.timeout === 'function') return AbortSignal.timeout(ms);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), ms);
+    return controller.signal;
+  } catch {
+    return undefined;
+  }
+}
 
 type Status = 'starting' | 'listening' | 'unsupported' | 'denied' | 'error';
 
@@ -31,7 +54,7 @@ export default function LoudnessMeter({ invert = false }: { invert?: boolean }) 
   const [latest, setLatest] = useState<LoudnessSample | null>(null);
 
   // Kept in a ref so the pagehide handler always sees the live queue.
-  const pendingRef = useRef<LoudnessSample[]>([]);
+  const pendingRef = useRef<SampleQueue>(new SampleQueue(MAX_PENDING));
 
   useEffect(() => {
     let cancelled = false;
@@ -39,6 +62,7 @@ export default function LoudnessMeter({ invert = false }: { invert?: boolean }) 
     let audioCtx: AudioContext | null = null;
     let pollTimer: ReturnType<typeof setInterval> | undefined;
     let windowTimer: ReturnType<typeof setInterval> | undefined;
+    let gestureListener: (() => void) | undefined;
 
     // Accumulators for the window currently in flight.
     let sumSquares = 0;
@@ -49,9 +73,9 @@ export default function LoudnessMeter({ invert = false }: { invert?: boolean }) 
     const pending = pendingRef.current;
 
     async function flush() {
-      if (sending || pending.length === 0) return;
+      if (sending || pending.size === 0) return;
       sending = true;
-      const batch = pending.splice(0, pending.length);
+      const batch = pending.take();
       try {
         const res = await fetch('/api/loudness', {
           method: 'POST',
@@ -60,16 +84,14 @@ export default function LoudnessMeter({ invert = false }: { invert?: boolean }) 
             ...(TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {}),
           },
           body: JSON.stringify({ device: DEVICE, samples: batch }),
+          signal: abortAfter(POST_TIMEOUT_MS),
         });
         // 4xx means this batch will never be accepted — drop it rather than
         // retrying forever. Only 5xx and network failures are worth requeueing.
         if (!res.ok && res.status >= 500) throw new Error(String(res.status));
         if (!res.ok) console.warn(`loudness: dropped ${batch.length} windows (${res.status})`);
       } catch {
-        pending.unshift(...batch);
-        if (pending.length > MAX_PENDING) {
-          pending.splice(0, pending.length - MAX_PENDING);
-        }
+        pending.requeue(batch);
       } finally {
         sending = false;
       }
@@ -89,7 +111,7 @@ export default function LoudnessMeter({ invert = false }: { invert?: boolean }) 
 
       setLatest(sample);
       pending.push(sample);
-      if (pending.length >= BATCH_SIZE) void flush();
+      if (pending.size >= BATCH_SIZE) void flush();
     }
 
     async function start() {
@@ -145,8 +167,11 @@ export default function LoudnessMeter({ invert = false }: { invert?: boolean }) 
       // granted, but fall back to the first touch on the panel if it doesn't.
       if (audioCtx.state === 'suspended') {
         void audioCtx.resume();
-        const onGesture = () => void audioCtx?.resume();
-        document.addEventListener('pointerdown', onGesture, { once: true });
+        // { once: true } only removes itself if it fires. If the context
+        // resumes on its own the listener would outlive the component, holding
+        // the AudioContext alive with it.
+        gestureListener = () => void audioCtx?.resume();
+        document.addEventListener('pointerdown', gestureListener, { once: true });
       }
 
       const buf = new Float32Array(analyser.fftSize);
@@ -173,13 +198,13 @@ export default function LoudnessMeter({ invert = false }: { invert?: boolean }) 
 
     // A kiosk reload shouldn't silently eat the last minute of readings.
     const onHide = () => {
-      if (pending.length === 0) return;
-      const body = JSON.stringify({ device: DEVICE, samples: pending });
+      if (pending.size === 0) return;
+      const body = JSON.stringify({ device: DEVICE, samples: pending.snapshot() });
       const url = TOKEN ? `/api/loudness?token=${encodeURIComponent(TOKEN)}` : '/api/loudness';
       // Clear on a queued beacon, otherwise the cleanup flush below posts the
       // same windows a second time and every reload duplicates a minute of data.
       if (navigator.sendBeacon?.(url, new Blob([body], { type: 'application/json' }))) {
-        pending.length = 0;
+        pending.clear();
       }
     };
     window.addEventListener('pagehide', onHide);
@@ -187,6 +212,7 @@ export default function LoudnessMeter({ invert = false }: { invert?: boolean }) 
     return () => {
       cancelled = true;
       window.removeEventListener('pagehide', onHide);
+      if (gestureListener) document.removeEventListener('pointerdown', gestureListener);
       clearInterval(pollTimer);
       clearInterval(windowTimer);
       stream?.getTracks().forEach((t) => t.stop());
